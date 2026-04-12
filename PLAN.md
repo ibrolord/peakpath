@@ -1,10 +1,61 @@
 # PeakPath — Full Product & Implementation Plan
 
+> **Scope revision (Apr 2026):** Based on Codex review, MVP is narrowed to 5 core web flows. Elite features move to fast-follow phases. Schema, RLS, privacy model, and metrics are tightened before any code is written.
+
 ## Context
 
 PeakPath is a goal-achievement and accountability platform that bridges the gap between high-level vision and daily action. The product blueprint specifies a 5-layer goal hierarchy (Vision > Annual Goal > OKR > Monthly Milestone > Weekly Sprint + Daily Task) combined with a 2-person accountability circle. This plan covers building the full-custom MVP (Path B) using React + Next.js + Supabase + Tailwind CSS.
 
 The project directory is empty — this is a greenfield build.
+
+---
+
+## MVP Scope (Weeks 1–6): Core Web Flows Only
+
+These are the only flows that ship in the MVP. Everything else is fast-follow.
+
+| # | Flow | Why it's MVP |
+|---|------|-------------|
+| 1 | Auth + profile + vision statement | Gate to everything |
+| 2 | 5-layer goal hierarchy (create/view/edit) | Core product value |
+| 3 | Daily 1-3-5 task view + completion | Daily ritual, habit formation |
+| 4 | Partner invite + shared circle view | Accountability (the 43%→76% effect) |
+| 5 | Weekly check-in (wins + commitments) | Social accountability loop |
+
+**Deliberately cut from MVP:**
+- AI goal breakdown engine → Fast-follow 1
+- War Room dashboard widgets (momentum score, burndown, gauges) → Fast-follow 1
+- Notification system → Fast-follow 1
+- Weekly review ritual → Fast-follow 1
+- Streak tracking → Fast-follow 2
+- Elite performance features (pre-mortem, periodization, energy tracking) → Fast-follow 2
+- Google Calendar sync → Fast-follow 3
+- Search, conflict detection, pattern learning → Fast-follow 3 or cut
+
+---
+
+## Fast-Follow Phases
+
+### Fast-Follow 1 (Weeks 7–10): Engagement Engine
+- AI goal breakdown wizard (GPT-4o, server-side)
+- War Room dashboard: Today's 1-3-5, weekly completion rate gauge, streak tracker
+- Email notifications: daily morning, Sunday review prompt, streak-at-risk
+- Weekly review ritual screen (Sunday evening guided flow)
+
+### Fast-Follow 2 (Weeks 11–14): Performance Layer
+- Momentum score (formula-defined, see Metrics Spec)
+- Sprint burndown chart
+- Pre-mortem tool (AI-guided)
+- Energy/recovery tracking (daily 1-5 rating)
+- Streak battles leaderboard between partners
+- Monthly retrospective screen
+
+### Fast-Follow 3 (Weeks 15+): Scale & Polish
+- Google Calendar sync (focus blocks)
+- In-app notifications (not just email)
+- Advanced analytics
+- Group circles (3-10 people)
+- Search
 
 ---
 
@@ -231,239 +282,371 @@ Browser
         └── Storage (avatars)
 ```
 
-## Data Model (Full Schema)
+## Data Model (Revised Schema)
 
-### Entity Relationship Diagram
+> Fixes Codex findings: explicit 5-layer FK chain, invitations table, per-table comments, notification preferences, corrected RLS.
+
+### 5-Layer Hierarchy — Explicit FK Chain
+
+Each layer has a hard FK to its parent so any task can always trace back to a goal and vision.
 
 ```
-users ──1:N── goals ──1:N── okrs ──1:N── key_results
-  │              │            │
-  │              │            └──1:N── milestones
-  │              │
-  │              └──1:N── tasks
-  │
-  ├──N:M── circles (via circle_members)
-  │
-  ├──1:N── check_ins
-  ├──1:N── comments
-  ├──1:N── reactions
-  └──1:N── sprints
+users.vision_statement (Layer 1 — Vision, on the user record)
+  └── goals (Layer 2 — Annual Goal, category-tagged, year field)
+        └── okrs (Layer 3 — Quarterly OKR)
+              └── milestones (Layer 4 — Monthly Milestone)
+                    └── tasks (Layer 5 — Daily Task, must have milestone_id)
 ```
+
+`tasks.milestone_id` is **NOT NULL** — every task must belong to a milestone. This enforces full traceability. Tasks can also exist without a milestone (free tasks) by setting `milestone_id = NULL` only for the daily 1-3-5 quick-add flow; those are treated as "untracked" and excluded from OKR progress.
 
 ### Table Definitions
 
-**users** (profile extension of auth.users)
+**users** (extends auth.users)
 | Column | Type | Constraints |
 |--------|------|-------------|
-| id | uuid | PK, references auth.users |
+| id | uuid | PK, references auth.users(id) |
 | name | text | NOT NULL |
 | email | text | UNIQUE, NOT NULL |
 | avatar_url | text | nullable |
 | vision_statement | text | nullable |
-| peak_energy_hours | jsonb | default '{"start": 9, "end": 12}' |
+| timezone | text | NOT NULL, default 'UTC' |
+| peak_energy_start | int | default 9 (hour, 0-23) |
+| peak_energy_end | int | default 12 (hour, 0-23) |
 | created_at | timestamptz | default now() |
+
+**notification_preferences** (fixes Codex finding 5)
+| Column | Type | Constraints |
+|--------|------|-------------|
+| id | uuid | PK |
+| user_id | uuid | FK → users(id), UNIQUE |
+| daily_morning_enabled | bool | default true |
+| daily_morning_hour | int | default 7 |
+| weekly_review_enabled | bool | default true |
+| streak_alert_enabled | bool | default true |
+| partner_activity_enabled | bool | default true |
+| email_opt_in | bool | default true |
+| quiet_hours_start | int | nullable (hour, 0-23) |
+| quiet_hours_end | int | nullable |
 
 **circles**
 | Column | Type | Constraints |
 |--------|------|-------------|
-| id | uuid | PK, default gen_random_uuid() |
+| id | uuid | PK |
 | name | text | NOT NULL |
-| created_by | uuid | FK → users |
+| created_by | uuid | FK → users(id), NOT NULL |
 | created_at | timestamptz | default now() |
 
 **circle_members**
 | Column | Type | Constraints |
 |--------|------|-------------|
 | id | uuid | PK |
-| circle_id | uuid | FK → circles |
-| user_id | uuid | FK → users |
-| role | text | CHECK IN ('owner', 'partner') |
+| circle_id | uuid | FK → circles(id), NOT NULL |
+| user_id | uuid | FK → users(id), NOT NULL |
+| role | text | CHECK IN ('owner', 'partner'), NOT NULL |
 | joined_at | timestamptz | default now() |
 | UNIQUE | | (circle_id, user_id) |
 
-**goals**
+**invitations** (fixes Codex finding 8 — was missing entirely)
 | Column | Type | Constraints |
 |--------|------|-------------|
 | id | uuid | PK |
-| user_id | uuid | FK → users, NOT NULL |
+| circle_id | uuid | FK → circles(id), NOT NULL |
+| invited_by | uuid | FK → users(id), NOT NULL |
+| invitee_email | text | NOT NULL |
+| token | text | UNIQUE, NOT NULL |
+| status | text | CHECK IN ('pending', 'accepted', 'revoked', 'expired'), default 'pending' |
+| expires_at | timestamptz | NOT NULL (default now() + 7 days) |
+| accepted_at | timestamptz | nullable |
+| resend_count | int | default 0 |
+| created_at | timestamptz | default now() |
+
+**goals** (Layer 2 — Annual Goals)
+| Column | Type | Constraints |
+|--------|------|-------------|
+| id | uuid | PK |
+| user_id | uuid | FK → users(id), NOT NULL |
 | title | text | NOT NULL |
-| category | text | CHECK IN ('career', 'finance', 'fitness', 'personal') |
+| category | text | CHECK IN ('career', 'finance', 'fitness', 'personal'), NOT NULL |
 | why_statement | text | nullable |
-| target_date | date | nullable |
+| target_year | int | NOT NULL |
 | status | text | CHECK IN ('active', 'completed', 'paused', 'archived'), default 'active' |
-| parent_goal_id | uuid | FK → goals (self-referential), nullable |
 | visibility | text | CHECK IN ('public', 'private'), default 'public' |
 | created_at | timestamptz | default now() |
 
-**okrs**
+> Note: `parent_goal_id` removed — hierarchy is enforced via explicit layer tables, not self-referential FK.
+
+**okrs** (Layer 3 — Quarterly)
 | Column | Type | Constraints |
 |--------|------|-------------|
 | id | uuid | PK |
-| goal_id | uuid | FK → goals, NOT NULL |
-| user_id | uuid | FK → users, NOT NULL |
+| goal_id | uuid | FK → goals(id), NOT NULL |
+| user_id | uuid | FK → users(id), NOT NULL |
 | objective | text | NOT NULL |
-| quarter | text | CHECK IN ('Q1', 'Q2', 'Q3', 'Q4') |
+| quarter | text | CHECK IN ('Q1', 'Q2', 'Q3', 'Q4'), NOT NULL |
 | year | int | NOT NULL |
-| progress_pct | int | default 0, CHECK 0-100 |
+| progress_pct | int | default 0, CHECK (progress_pct BETWEEN 0 AND 100) |
 | created_at | timestamptz | default now() |
 
 **key_results**
 | Column | Type | Constraints |
 |--------|------|-------------|
 | id | uuid | PK |
-| okr_id | uuid | FK → okrs, NOT NULL |
+| okr_id | uuid | FK → okrs(id), NOT NULL |
 | description | text | NOT NULL |
-| metric_type | text | CHECK IN ('number', 'percent', 'boolean') |
+| metric_type | text | CHECK IN ('number', 'percent', 'boolean'), NOT NULL |
 | target_value | numeric | NOT NULL |
 | current_value | numeric | default 0 |
 | created_at | timestamptz | default now() |
 
-**milestones**
+**milestones** (Layer 4 — Monthly)
 | Column | Type | Constraints |
 |--------|------|-------------|
 | id | uuid | PK |
-| okr_id | uuid | FK → okrs, nullable |
-| goal_id | uuid | FK → goals, nullable |
+| okr_id | uuid | FK → okrs(id), NOT NULL |
 | title | text | NOT NULL |
 | due_date | date | NOT NULL |
 | completed_at | timestamptz | nullable |
 | notes | text | nullable |
-| CHECK | | okr_id IS NOT NULL OR goal_id IS NOT NULL |
 
-**tasks**
+> `goal_id` removed — milestones always belong to an OKR. This enforces the chain.
+
+**tasks** (Layer 5 — Daily)
 | Column | Type | Constraints |
 |--------|------|-------------|
 | id | uuid | PK |
-| user_id | uuid | FK → users, NOT NULL |
-| milestone_id | uuid | FK → milestones, nullable |
-| goal_id | uuid | FK → goals, nullable |
+| user_id | uuid | FK → users(id), NOT NULL |
+| milestone_id | uuid | FK → milestones(id), nullable (null = untracked quick-add) |
 | title | text | NOT NULL |
 | size | text | CHECK IN ('big', 'medium', 'small'), NOT NULL |
 | estimated_minutes | int | nullable |
 | due_date | date | nullable |
 | completed_at | timestamptz | nullable |
-| implementation_intention | text | nullable |
 | created_at | timestamptz | default now() |
 
-**sprints**
-| Column | Type | Constraints |
-|--------|------|-------------|
-| id | uuid | PK |
-| user_id | uuid | FK → users, NOT NULL |
-| start_date | date | NOT NULL |
-| end_date | date | NOT NULL |
-| target_completion_rate | int | default 85 |
-| actual_completion_rate | int | nullable |
+**check_ins** (Weekly, distinct from weekly_reviews — fixes Codex finding 4)
+> **Check-in**: Partner-facing. Submitted Monday. Top 3 wins + commitments. Both partners see each other's.
+> **Weekly review**: Solo. Submitted Sunday evening. Personal reflection on own progress. Does NOT require partner.
 
-**check_ins**
 | Column | Type | Constraints |
 |--------|------|-------------|
 | id | uuid | PK |
-| circle_id | uuid | FK → circles, NOT NULL |
-| user_id | uuid | FK → users, NOT NULL |
-| week_number | int | NOT NULL |
+| circle_id | uuid | FK → circles(id), NOT NULL |
+| user_id | uuid | FK → users(id), NOT NULL |
+| year | int | NOT NULL |
+| week_number | int | NOT NULL (ISO week 1-53) |
 | wins | text | nullable |
 | commitments | text | nullable |
 | blockers | text | nullable |
-| energy_rating | int | CHECK 1-5, nullable |
 | created_at | timestamptz | default now() |
+| UNIQUE | | (circle_id, user_id, year, week_number) |
 
-**comments**
+**weekly_reviews** (Solo, Sunday evening — distinct from check_ins)
 | Column | Type | Constraints |
 |--------|------|-------------|
 | id | uuid | PK |
-| entity_type | text | CHECK IN ('goal', 'task', 'milestone', 'checkin') |
-| entity_id | uuid | NOT NULL |
-| user_id | uuid | FK → users, NOT NULL |
+| user_id | uuid | FK → users(id), NOT NULL |
+| year | int | NOT NULL |
+| week_number | int | NOT NULL |
+| wins | text | nullable |
+| blockers | text | nullable |
+| next_week_focus | text | nullable |
+| created_at | timestamptz | default now() |
+| UNIQUE | | (user_id, year, week_number) |
+
+**goal_comments** (fixes Codex finding 2 — split by table, no polymorphism)
+| Column | Type | Constraints |
+|--------|------|-------------|
+| id | uuid | PK |
+| goal_id | uuid | FK → goals(id), NOT NULL |
+| user_id | uuid | FK → users(id), NOT NULL |
 | text | text | NOT NULL |
 | created_at | timestamptz | default now() |
 
-**reactions**
+**checkin_comments**
 | Column | Type | Constraints |
 |--------|------|-------------|
 | id | uuid | PK |
-| entity_type | text | CHECK IN ('goal', 'task', 'milestone', 'checkin') |
-| entity_id | uuid | NOT NULL |
-| user_id | uuid | FK → users, NOT NULL |
-| emoji | text | NOT NULL |
+| check_in_id | uuid | FK → check_ins(id), NOT NULL |
+| user_id | uuid | FK → users(id), NOT NULL |
+| text | text | NOT NULL |
 | created_at | timestamptz | default now() |
-| UNIQUE | | (entity_type, entity_id, user_id, emoji) |
 
-### Row Level Security (RLS) Policies
+**goal_reactions**
+| Column | Type | Constraints |
+|--------|------|-------------|
+| id | uuid | PK |
+| goal_id | uuid | FK → goals(id), NOT NULL |
+| user_id | uuid | FK → users(id), NOT NULL |
+| emoji | text | CHECK IN ('🔥', '🏆', '⚡'), NOT NULL |
+| created_at | timestamptz | default now() |
+| UNIQUE | | (goal_id, user_id, emoji) |
 
-| Table | Policy | Rule |
-|-------|--------|------|
-| users | Own profile | user_id = auth.uid() |
-| goals | Own goals | user_id = auth.uid() |
-| goals | Partner visibility | visibility = 'public' AND user is in same circle |
-| tasks | Own tasks | user_id = auth.uid() |
-| check_ins | Circle members | user is member of check_in's circle |
-| comments | Circle members | user is member of related circle |
-| circles | Members only | user is in circle_members for that circle |
+**checkin_reactions**
+| Column | Type | Constraints |
+|--------|------|-------------|
+| id | uuid | PK |
+| check_in_id | uuid | FK → check_ins(id), NOT NULL |
+| user_id | uuid | FK → users(id), NOT NULL |
+| emoji | text | CHECK IN ('🔥', '🏆', '⚡'), NOT NULL |
+| created_at | timestamptz | default now() |
+| UNIQUE | | (check_in_id, user_id, emoji) |
+
+### Visibility Inheritance Rules (fixes Codex finding 3)
+
+When `goals.visibility = 'private'`:
+- OKRs, milestones, and tasks under that goal are **hidden from partner** (inherited)
+- Activity from that goal does NOT appear in partner's quick win feed
+- Progress metrics from that goal are **excluded** from shared momentum score / completion rate shown to partner
+- Partner can see the goal title exists (so they know you have private goals) but not its contents
+
+When `goals.visibility = 'public'`:
+- All child OKRs, milestones, and tasks are visible to circle partners
+- Activity appears in shared feed
+
+This is enforced via Supabase RLS using a helper function:
+```sql
+CREATE OR REPLACE FUNCTION is_goal_visible_to(goal_id uuid, viewer_id uuid)
+RETURNS boolean AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM goals g
+    JOIN circle_members cm1 ON cm1.user_id = g.user_id
+    JOIN circle_members cm2 ON cm2.circle_id = cm1.circle_id AND cm2.user_id = viewer_id
+    WHERE g.id = goal_id AND (g.user_id = viewer_id OR g.visibility = 'public')
+  );
+$$ LANGUAGE sql SECURITY DEFINER;
+```
+
+### Row Level Security — Complete Coverage (fixes Codex finding 9)
+
+All policies follow pattern: owner always has full access; partner access is read-only on public data.
+
+| Table | Operation | Rule |
+|-------|-----------|------|
+| users | SELECT | id = auth.uid() OR in same circle |
+| users | INSERT/UPDATE/DELETE | id = auth.uid() |
+| notification_preferences | ALL | user_id = auth.uid() |
+| circles | SELECT | auth.uid() in circle_members for this circle |
+| circles | INSERT | auth.uid() = created_by |
+| circles | UPDATE/DELETE | auth.uid() = created_by |
+| circle_members | SELECT | auth.uid() in same circle |
+| circle_members | INSERT | auth.uid() = invited_by (via invitation) |
+| circle_members | DELETE | auth.uid() = user_id (leave) OR circle owner |
+| invitations | SELECT | invited_by = auth.uid() OR invitee_email = current user email |
+| invitations | INSERT | invited_by = auth.uid() |
+| invitations | UPDATE | invited_by = auth.uid() (revoke) |
+| goals | SELECT | user_id = auth.uid() OR is_goal_visible_to(id, auth.uid()) |
+| goals | INSERT/UPDATE/DELETE | user_id = auth.uid() |
+| okrs | SELECT | user_id = auth.uid() OR is_goal_visible_to(goal_id, auth.uid()) |
+| okrs | INSERT/UPDATE/DELETE | user_id = auth.uid() |
+| key_results | SELECT | via okr owner or is_goal_visible_to |
+| key_results | INSERT/UPDATE/DELETE | okr.user_id = auth.uid() |
+| milestones | SELECT | via okr.goal visibility check |
+| milestones | INSERT/UPDATE/DELETE | okr.user_id = auth.uid() |
+| tasks | SELECT | user_id = auth.uid() OR (milestone visible to viewer) |
+| tasks | INSERT/UPDATE/DELETE | user_id = auth.uid() |
+| check_ins | SELECT | user is circle member |
+| check_ins | INSERT | user_id = auth.uid() AND in circle |
+| check_ins | UPDATE/DELETE | user_id = auth.uid() |
+| weekly_reviews | ALL | user_id = auth.uid() |
+| goal_comments | SELECT | auth.uid() in same circle as goal owner AND goal is public |
+| goal_comments | INSERT | auth.uid() in same circle |
+| goal_comments | UPDATE/DELETE | user_id = auth.uid() |
+| checkin_comments | SELECT | auth.uid() in check_in's circle |
+| checkin_comments | INSERT/UPDATE/DELETE | user_id = auth.uid() |
+| goal_reactions | SELECT/INSERT/DELETE | same rules as goal_comments |
+| checkin_reactions | SELECT/INSERT/DELETE | same rules as checkin_comments |
 
 ### Database Indexes
 
 ```sql
 CREATE INDEX idx_goals_user_id ON goals(user_id);
-CREATE INDEX idx_goals_parent ON goals(parent_goal_id);
-CREATE INDEX idx_goals_category ON goals(user_id, category);
-CREATE INDEX idx_tasks_user_due ON tasks(user_id, due_date) WHERE completed_at IS NULL;
-CREATE INDEX idx_tasks_size ON tasks(user_id, size, due_date);
+CREATE INDEX idx_goals_category ON goals(user_id, category, target_year);
 CREATE INDEX idx_okrs_goal ON okrs(goal_id);
 CREATE INDEX idx_milestones_okr ON milestones(okr_id);
-CREATE INDEX idx_checkins_circle ON check_ins(circle_id, week_number);
-CREATE INDEX idx_comments_entity ON comments(entity_type, entity_id);
-CREATE INDEX idx_reactions_entity ON reactions(entity_type, entity_id);
+CREATE INDEX idx_tasks_user_due ON tasks(user_id, due_date) WHERE completed_at IS NULL;
+CREATE INDEX idx_tasks_size ON tasks(user_id, size, due_date);
+CREATE INDEX idx_checkins_circle_week ON check_ins(circle_id, year, week_number);
+CREATE INDEX idx_invitations_token ON invitations(token) WHERE status = 'pending';
+CREATE INDEX idx_invitations_email ON invitations(invitee_email) WHERE status = 'pending';
 ```
 
-## API Routes
+---
+
+## Metrics Specification (fixes Codex finding 7)
+
+> Fast-follow 1 feature, but defined now so frontend/backend/tests stay aligned.
+
+### Weekly Completion Rate
+```
+completed_tasks_this_week / total_tasks_due_this_week × 100
+- "this week" = Mon 00:00 to Sun 23:59 in user's timezone
+- only counts tasks with due_date in that window
+- target: 85%. Green ≥85%, Yellow 70-84%, Red <70%
+```
+
+### Habit Streak
+```
+streak = consecutive calendar days with at least 1 task completed
+- broken if user completes 0 tasks on a calendar day (in their timezone)
+- grace period: streak not broken until 23:59 on the day (not midnight)
+- streak per goal category, aggregated to overall streak
+```
+
+### Momentum Score (0–100)
+```
+momentum = (streak_score × 0.3) + (completion_rate_score × 0.5) + (goal_progress_score × 0.2)
+- streak_score: min(streak_days / 30, 1) × 100
+- completion_rate_score: weekly_completion_rate (0-100)
+- goal_progress_score: avg(okr.progress_pct) across active goals
+- refreshed daily at midnight in user's timezone
+```
+
+### Cognitive Load Indicator
+```
+load = sum(estimated_minutes for today's incomplete tasks)
+available = (peak_energy_end - peak_energy_start) × 60 minutes
+warning shown if load > available × 1.2
+```
+
+---
+
+## MVP API Routes (Weeks 1–6 only)
 
 | Route | Method | Purpose |
 |-------|--------|---------|
-| `/api/ai/breakdown` | POST | Goal → full hierarchy (OKRs, milestones, tasks) |
+| `/api/invite` | POST | Create invitation, send email |
+| `/api/invite/[token]` | GET | Accept invitation, create circle_member |
+| `/api/invite/[token]/revoke` | POST | Revoke pending invitation |
+
+> AI and notification routes added in Fast-Follow 1.
+
+## Fast-Follow 1 API Routes (Weeks 7–10)
+
+| Route | Method | Purpose |
+|-------|--------|---------|
+| `/api/ai/breakdown` | POST | Goal → OKRs + milestones + tasks |
 | `/api/ai/chunk` | POST | Task → 5 sub-tasks |
 | `/api/ai/reframe` | POST | Vague goal → SMART + OKR format |
-| `/api/ai/premortem` | POST | Goal → failure analysis + risk mitigation |
-| `/api/ai/intentions` | POST | Goal → 3 if-then implementation intentions |
-| `/api/notifications/send` | POST | Trigger email notification |
-| `/api/cron/daily` | GET | Vercel cron: morning task reminders |
-| `/api/cron/weekly` | GET | Vercel cron: Sunday review prompts |
-| `/api/cron/streak-check` | GET | Vercel cron: 8pm streak-at-risk alerts |
-| `/api/invite/[token]` | GET | Accept partner invitation |
-
-## AI Prompt Architecture
-
-All AI calls go through server-side API routes (never expose API key to browser).
-
-**Goal Breakdown Prompt Structure:**
-```
-System: You are a goal-achievement coach using the 5-layer hierarchy...
-User provides: goal title, category, target date, why statement
-Output: JSON with { okrs: [...], milestones: [...], weeklyTargets: [...], starterTasks: [...] }
-```
-
-**Guardrails:**
-- Max tokens: 2000 per breakdown call
-- Structured JSON output with zod validation
-- Retry with exponential backoff on failure
-- Cache identical requests for 24 hours
+| `/api/notifications/send` | POST | Trigger single email |
+| `/api/cron/daily` | GET | Vercel cron: morning reminders (7am per user tz) |
+| `/api/cron/weekly` | GET | Vercel cron: Sunday 6pm review prompt |
+| `/api/cron/streak` | GET | Vercel cron: 8pm streak-at-risk check |
 
 ## Security Architecture
 
-- All API keys (OpenAI, Resend) stored in environment variables, never client-side
-- Supabase RLS enforced on every table — no server-side bypass
-- CSRF protection via Next.js built-in mechanisms
-- Rate limiting on AI endpoints (10 requests/minute per user)
-- Input sanitization on all user-generated content
-- Partner invitations use time-limited signed tokens
+- All API keys (OpenAI, Resend) in environment variables only — never client-side
+- Supabase RLS on every table — no server-side bypass
+- Invitation tokens: `crypto.randomUUID()` + 7-day expiry, single-use
+- Rate limiting on AI endpoints: 10 req/min per user
+- Input sanitization on all user-generated text fields
+- Cron endpoints protected by `CRON_SECRET` header
 
-## Real-time Architecture
+## Real-time Architecture (MVP scope)
 
-Supabase Realtime channels for:
-- `circle:{circle_id}` — partner task completions, check-ins, comments
-- `user:{user_id}:tasks` — own task status changes (for multi-tab sync)
-
-Client subscribes on dashboard mount, unsubscribes on unmount.
+Supabase Realtime for:
+- `circle:{circle_id}` — partner check-in submissions and goal completions
+- Subscribe on circle page mount, unsubscribe on unmount
 
 ---
 
@@ -751,204 +934,259 @@ Client subscribes on dashboard mount, unsubscribes on unmount.
 
 ---
 
-## Phase 1: Project Scaffolding & Database (Sprint 1 — Week 1-2)
+## MVP Build Sprints (Weeks 1–6)
+
+---
+
+## Sprint 1 (Week 1–2): Foundation
 
 ### 1.1 Project Setup
 - `npx create-next-app@latest peakpath --typescript --tailwind --app --src-dir`
-- Install dependencies: `@supabase/supabase-js`, `@supabase/ssr`, `shadcn/ui`, `recharts`, `openai`, `resend`, `lucide-react`, `zod`
-- Initialize shadcn/ui with the PeakPath color tokens:
-  - Primary: Deep Purple `#6C3CE1`
-  - Secondary: Teal `#00C6AE`
-  - Category colors: Career (blue), Finance (green), Fitness (orange), Personal Dev (purple)
-- Set up environment variables template (`.env.local.example`)
+- Install: `@supabase/supabase-js @supabase/ssr shadcn/ui lucide-react zod resend`
+- Configure shadcn/ui with PeakPath color tokens (purple `#6C3CE1`, teal `#00C6AE`)
+- `.env.local.example` with all required keys
 
-### 1.2 Supabase Schema (Core Data Model)
-Create migration files for these tables (with Row Level Security from day one):
+### 1.2 Supabase — Migration 001
+Apply revised schema (see Data Model above):
+- Tables: `users`, `notification_preferences`, `circles`, `circle_members`, `invitations`, `goals`, `okrs`, `key_results`, `milestones`, `tasks`, `check_ins`, `weekly_reviews`, `goal_comments`, `checkin_comments`, `goal_reactions`, `checkin_reactions`
+- All RLS policies (see RLS table above)
+- `is_goal_visible_to()` helper function
+- All indexes
 
-```
-users (extends Supabase auth.users)
-  - id, name, email, avatar_url, vision_statement, peak_energy_hours, created_at
+### 1.3 Auth
+- Email/password + magic link via Supabase Auth
+- Middleware protecting all `/dashboard/*` routes
+- Post-signup redirect to `/onboarding`
 
-circles
-  - id, name, created_by, created_at
+### 1.4 Simplified Onboarding (3 steps — fixes Codex finding 10)
+1. Set your name + timezone
+2. Write your 5-year vision statement
+3. Create your first goal (category + title + why) → immediately redirected to goal detail to add OKR
 
-circle_members
-  - circle_id, user_id, role (owner/partner), joined_at
-
-goals
-  - id, user_id, title, category (career/finance/fitness/personal), why_statement,
-    target_date, status, parent_goal_id (self-referential), visibility (public/private), created_at
-
-okrs
-  - id, goal_id, user_id, objective, quarter, year, progress_pct, created_at
-
-key_results
-  - id, okr_id, description, metric_type (number/percent/boolean), target_value,
-    current_value, created_at
-
-milestones
-  - id, okr_id, goal_id, title, due_date, completed_at, notes
-
-tasks
-  - id, milestone_id, goal_id, user_id, title, size (big/medium/small),
-    estimated_minutes, due_date, completed_at, implementation_intention, created_at
-
-sprints
-  - id, user_id, start_date, end_date, target_completion_rate, actual_completion_rate
-
-check_ins
-  - id, circle_id, user_id, week_number, wins, commitments, blockers,
-    energy_rating (1-5), created_at
-
-comments
-  - id, entity_type, entity_id, user_id, text, created_at
-
-reactions
-  - id, entity_type, entity_id, user_id, emoji, created_at
-```
-
-### 1.3 Auth & User Profiles
-- Supabase Auth with email/password + magic link
-- Profile setup page: name, avatar, vision statement
-- Protected routes via middleware
-
-### 1.4 Goal CRUD
-- Goal creation form with category selection (Career/Finance/Fitness/Personal Dev)
-- Goal list view grouped by category with color coding
-- Goal detail page showing the full hierarchy
-
-**Files created:**
-```
-src/app/layout.tsx
-src/app/page.tsx (landing/login)
-src/app/(auth)/login/page.tsx
-src/app/(auth)/signup/page.tsx
-src/app/(dashboard)/layout.tsx (sidebar + main content layout)
-src/app/(dashboard)/dashboard/page.tsx
-src/app/(dashboard)/goals/page.tsx
-src/app/(dashboard)/goals/[id]/page.tsx
-src/app/(dashboard)/goals/new/page.tsx
-src/lib/supabase/client.ts
-src/lib/supabase/server.ts
-src/lib/supabase/middleware.ts
-src/types/database.ts (generated from Supabase)
-supabase/migrations/001_initial_schema.sql
-```
-
----
-
-## Phase 2: Goal Hierarchy & Daily Tasks (Sprint 2 — Week 2-3)
-
-### 2.1 5-Layer Hierarchy Navigation (Mission Tower)
-- Left sidebar component showing: Vision > Goals > OKRs > Milestones > Tasks
-- Expandable/collapsible tree structure
-- Click any node to navigate to its detail view
-
-### 2.2 OKR, Milestone, and Task CRUD
-- OKR creation tied to a goal (quarterly objectives + key results)
-- Milestone creation tied to OKR or goal
-- Task creation with size (big/medium/small) and time estimates
-
-### 2.3 Daily 1-3-5 Task View
-- Today's tasks split into: 1 Big, 3 Medium, 5 Small
-- Checkbox completion with micro-celebration animation
-- Cognitive load indicator (total estimated minutes vs. available hours)
+> Partner invite and implementation intentions moved to post-onboarding nudge (in-app banner after first OKR created)
 
 **Key files:**
 ```
-src/components/mission-tower.tsx (left sidebar)
-src/components/task-list.tsx (1-3-5 view)
-src/app/(dashboard)/tasks/page.tsx
-src/app/(dashboard)/okrs/new/page.tsx
-src/app/(dashboard)/milestones/new/page.tsx
+src/app/(auth)/login/page.tsx
+src/app/(auth)/signup/page.tsx
+src/app/(onboarding)/layout.tsx
+src/app/(onboarding)/profile/page.tsx
+src/app/(onboarding)/vision/page.tsx
+src/app/(onboarding)/first-goal/page.tsx
+src/middleware.ts
+src/lib/supabase/client.ts
+src/lib/supabase/server.ts
+supabase/migrations/001_initial_schema.sql
+src/types/database.ts
 ```
 
 ---
 
-## Phase 3: Accountability Hub (Sprint 3 — Week 3-4)
+## Sprint 2 (Week 2–3): Goal Hierarchy
 
-### 3.1 Partner Invitation
-- Invite by email link
-- Partner preview of user's goals before joining
-- Circle creation on acceptance
+### 2.1 App Shell
+- 2-panel layout: Mission Tower (left, 240px) + main content
+- No right panel in MVP — partner view is a dedicated page
+- Responsive: Mission Tower collapses to top nav on mobile
 
-### 3.2 Shared Circle View
-- See partner's dashboard: goals, streaks, completion rate, momentum
-- Goal visibility settings (public to partner / private)
+### 2.2 Goal CRUD
+- Goal list page grouped by category with color coding
+- Goal creation form: title, category, why, target year, visibility toggle
+- Goal detail page: shows OKRs, milestones, tasks, progress
+
+### 2.3 OKR + Key Result CRUD
+- Create OKR tied to a goal (objective + quarter + year)
+- Add key results (description, metric type, target/current value)
+- Progress % auto-calculated from key results
+
+### 2.4 Milestone CRUD
+- Create milestone tied to an OKR (title + due date)
+- Monthly view of milestones on goal detail page
+
+### 2.5 Task CRUD + Daily 1-3-5
+- Create task tied to a milestone (title, size, estimated minutes, due date)
+- Quick-add task (untracked, no milestone) from daily view
+- Today's view: tasks grouped as 1 Big / 3 Medium / 5 Small
+- Checkbox completion with micro-celebration (confetti burst)
+
+**Key files:**
+```
+src/app/(dashboard)/layout.tsx
+src/components/mission-tower.tsx
+src/app/(dashboard)/goals/page.tsx
+src/app/(dashboard)/goals/new/page.tsx
+src/app/(dashboard)/goals/[id]/page.tsx
+src/app/(dashboard)/goals/[id]/okrs/new/page.tsx
+src/app/(dashboard)/goals/[id]/okrs/[okrId]/milestones/new/page.tsx
+src/app/(dashboard)/today/page.tsx
+src/components/task-card.tsx
+src/components/task-list-135.tsx
+```
+
+---
+
+## Sprint 3 (Week 3–4): Accountability Hub
+
+### 3.1 Partner Invitation Flow
+- Send invite by email → creates `invitations` record, sends Resend email with token link
+- `/invite/[token]` page: shows inviter's public goals as preview, "Accept & Join" button
+- On accept: creates `circle_members`, marks invitation `accepted`, redirects to circle page
+- Revoke invite from settings
+- Edge cases: expired token → show error; already accepted → redirect to circle
+
+### 3.2 Circle / Partner Page
+- See partner's public goals (respects visibility rules)
+- Partner's recent task completions (public goals only)
+- Partner's last check-in (wins + commitments)
+- Comment on partner's public goals (goal_comments)
+- React with 🔥 🏆 ⚡ on goals and check-ins
 
 ### 3.3 Weekly Check-In
-- Form: top 3 wins, top 3 commitments, blockers, energy rating
-- Both users see each other's check-ins
-- Automated Monday prompt via notification
+- Form: top 3 wins, top 3 commitments, blockers (all text)
+- Submitted check-in visible to partner on circle page
+- UNIQUE constraint prevents duplicate submissions per week
 
-### 3.4 Comments & Reactions
-- Comment on any goal, task, milestone, or check-in
-- Emoji reactions (fire, trophy, lightning)
-
-### 3.5 Streak Tracking
-- Per-goal daily streak counter
-- Streak battles leaderboard between partners
-- "Streak at risk" notification at 8pm
+### 3.4 Goal Visibility Toggle
+- Per-goal public/private toggle on goal detail page
+- Private goals show as "Private goal" placeholder to partner
 
 **Key files:**
 ```
 src/app/(dashboard)/circle/page.tsx
 src/app/(dashboard)/circle/invite/page.tsx
-src/app/(dashboard)/checkins/page.tsx
-src/components/partner-dashboard.tsx
-src/components/comments.tsx
-src/components/streak-tracker.tsx
+src/app/invite/[token]/page.tsx
+src/app/(dashboard)/checkins/new/page.tsx
+src/app/(dashboard)/checkins/[id]/page.tsx
+src/components/partner-goal-card.tsx
+src/components/comment-form.tsx
+src/components/reaction-bar.tsx
+src/app/api/invite/route.ts
+src/app/api/invite/[token]/route.ts
+src/app/api/invite/[token]/revoke/route.ts
 ```
 
 ---
 
-## Phase 4: AI Goal Breakdown Engine (Sprint 4 — Week 5-6)
+## Sprint 4 (Week 4–6): MVP Polish + Testing
 
-### 4.1 Goal Breakdown Wizard
-- User inputs a big goal (e.g., "Get promoted to Senior Manager by Dec 2026")
-- Server-side OpenAI API call generates: 3 quarterly OKRs, monthly milestones, weekly targets, starter daily tasks
-- User reviews, edits, and confirms the breakdown
+### 4.1 Settings Page
+- Profile: name, avatar, timezone, vision statement
+- Notification preferences (opt-in fields — notifications not wired yet, fast-follow)
+- Goal visibility defaults
+- Leave circle / manage partner
 
-### 4.2 Implementation Intentions Builder
-- AI prompts: When? Where? What triggers your start? What if X blocks you?
-- Generates if-then statements stored on each task
+### 4.2 Empty States
+- Goals page (no goals yet) — encouraging CTA
+- Today page (no tasks today) — "Add your first task for today"
+- Circle page (no partner yet) — invite prompt
+- Check-in page (already submitted this week) — show submitted check-in
 
-### 4.3 Chunking Assistant
-- One-click "Break this into 5 smaller steps" on any task
-- Cognitive load check: warns if over-scheduled
+### 4.3 Automated Testing (fixes Codex finding 11)
+- Unit tests: visibility inheritance logic, `is_goal_visible_to` helper
+- Integration tests: invite flow (create → accept → revoke), RLS on goals/tasks/check-ins
+- E2E (Playwright): onboarding flow, goal → OKR → milestone → task chain, partner invite acceptance
 
-### 4.4 Reframe Tool
-- Converts vague goals into SMART + OKR format
+### 4.4 Bug fixes + performance
+- Optimistic UI on task completion checkbox
+- Proper loading skeletons on all data-fetching pages
+- Mobile layout pass (all 5 core flows usable on 375px viewport)
 
 **Key files:**
 ```
+src/app/(dashboard)/settings/page.tsx
+tests/unit/visibility.test.ts
+tests/integration/invite.test.ts
+tests/integration/rls.test.ts
+tests/e2e/onboarding.spec.ts
+tests/e2e/goal-hierarchy.spec.ts
+tests/e2e/partner-invite.spec.ts
+```
+
+---
+
+## Fast-Follow 1 Build (Weeks 7–10): Engagement Engine
+
+### FF1.1 AI Goal Breakdown Wizard
+- Multi-step wizard: input goal → AI generates OKRs + milestones + starter tasks
+- User reviews each layer, edits inline, then bulk-saves to DB
+- Chunking assistant: one-click on any task → 5 sub-tasks
+- Reframe tool: vague goal → SMART format suggestion
+
+### FF1.2 War Room Dashboard
+- Today's 1-3-5 (already in MVP — promote to main dashboard)
+- Weekly completion rate gauge (formula from Metrics Spec)
+- Habit streak tracker (formula from Metrics Spec)
+- Quick win feed: recent completions from you and partner (public goals only)
+- Cognitive load indicator
+
+### FF1.3 Email Notifications
+- Daily morning: today's tasks (7am user timezone via Vercel cron)
+- Sunday 6pm: weekly review prompt
+- Monday 8am: check-in reminder
+- 8pm streak-at-risk: if no tasks completed today
+
+### FF1.4 Weekly Review Screen
+- Sunday guided flow: celebrate wins, blockers, next week focus
+- Saves to `weekly_reviews` table
+- Distinct from check-in (solo, not shared with partner)
+
+**Key files:**
+```
+src/app/(dashboard)/goals/wizard/page.tsx
 src/app/api/ai/breakdown/route.ts
 src/app/api/ai/chunk/route.ts
 src/app/api/ai/reframe/route.ts
-src/app/(dashboard)/goals/wizard/page.tsx
 src/lib/openai.ts
+src/app/(dashboard)/dashboard/page.tsx (War Room)
+src/components/momentum-score.tsx
+src/components/completion-gauge.tsx
+src/components/quick-win-feed.tsx
+src/app/(dashboard)/review/weekly/page.tsx
+src/app/api/cron/daily/route.ts
+src/app/api/cron/weekly/route.ts
+src/app/api/cron/streak/route.ts
+src/lib/notifications.ts
 ```
 
 ---
 
-## Phase 5: War Room Dashboard (Sprint 5 — Week 6-8)
+## Fast-Follow 2 Build (Weeks 11–14): Performance Layer
 
-### 5.1 Dashboard Widgets
-- **Today's 1-3-5** — task list with completion animations
-- **Momentum Score** — composite 0-100 (streak + completion rate + goal progress)
-- **Weekly Completion Rate** — gauge with 85% target (red/yellow/green)
-- **Sprint Burndown Chart** — Recharts line chart (planned vs actual)
-- **Habit Streak Tracker** — per-category streaks
-- **Quick Win Log** — feed of recent completions from both users
-- **Cognitive Load Indicator** — estimated hours vs available
+- Momentum Score widget (composite formula — see Metrics Spec)
+- Sprint burndown chart (Recharts)
+- Pre-mortem AI tool
+- Energy/recovery daily rating (1-5)
+- Streak battles leaderboard between partners
+- Monthly retrospective screen
 
-### 5.2 Sprint Overview
-- 12-week sprint view with burndown
-- Week-by-week target tracking
+---
 
-**Key files:**
-```
-src/app/(dashboard)/dashboard/page.tsx (enhanced)
+## Fast-Follow 3 Build (Weeks 15+): Scale
+
+- Google Calendar sync (focus blocks)
+- In-app notifications (not just email)
+- Advanced analytics
+- Group circles (3-10 people)
+- Search
+
+---
+
+## Verification & Testing (revised)
+
+### MVP acceptance criteria
+1. User can sign up, set vision, create Goal → OKR → Milestone → Task in one session
+2. Task completion shows confetti animation
+3. Partner invite email arrives, token link works, circle is created
+4. Partner can see inviter's public goals, cannot see private goals
+5. Weekly check-in submitted by both users visible on circle page
+6. Comments and reactions work on public goals and check-ins
+7. All 5 core flows work on 375px mobile viewport
+
+### Automated test coverage (minimum for MVP ship)
+- `is_goal_visible_to()` unit tests (own goal, partner public, partner private, non-circle user)
+- Invite token lifecycle: create, accept, revoke, expire, duplicate email
+- RLS: partner cannot SELECT private goal children (okrs, milestones, tasks)
+- E2E: full onboarding → first goal hierarchy → partner invite → check-in loop
 src/components/momentum-score.tsx
 src/components/burndown-chart.tsx
 src/components/completion-gauge.tsx
@@ -1055,12 +1293,12 @@ src/app/(dashboard)/settings/page.tsx
 
 ## Implementation Order Summary
 
-| Sprint | Weeks | Focus | Key Deliverable |
-|--------|-------|-------|----------------|
-| 1 | 1-2 | Scaffolding + DB + Auth + Goal CRUD | Users can create and view goals |
-| 2 | 2-3 | 5-layer hierarchy + Daily 1-3-5 | Full goal tree + daily task view |
-| 3 | 3-4 | Accountability Hub | Partner view + check-ins + streaks |
-| 4 | 5-6 | AI Engine | Goal breakdown wizard works |
-| 5 | 6-8 | War Room Dashboard | All widgets live |
-| 6 | 8-10 | Reviews + Notifications | Weekly/monthly rituals + emails |
-| 7 | 10-12 | Onboarding + Polish | Production-ready MVP |
+| Phase | Weeks | Focus | Key Deliverable |
+|-------|-------|-------|----------------|
+| **MVP Sprint 1** | 1–2 | Foundation: schema, auth, 3-step onboarding | User can sign up and set vision |
+| **MVP Sprint 2** | 2–3 | Goal hierarchy: Goals → OKRs → Milestones → Tasks | Full 5-layer chain + daily 1-3-5 |
+| **MVP Sprint 3** | 3–4 | Accountability Hub: invite, circle view, check-ins, reactions | 2-person circle works end-to-end |
+| **MVP Sprint 4** | 4–6 | Polish, empty states, testing, mobile | Shippable MVP — all 5 core flows |
+| **Fast-Follow 1** | 7–10 | AI breakdown, War Room widgets, email notifications, weekly review | Engagement engine live |
+| **Fast-Follow 2** | 11–14 | Momentum score, burndown, pre-mortem, energy tracking, streak battles | Performance layer live |
+| **Fast-Follow 3** | 15+ | Calendar sync, in-app notifications, group circles, search | Scale & polish |
